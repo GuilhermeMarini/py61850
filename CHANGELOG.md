@@ -11,6 +11,145 @@ that was written at the time.
 
 ---
 
+## 0.7.0 — unreleased
+
+**`py61850.scl` can compare one IED in two SCL documents.** `compare_ied` was
+built to compare a relay's running CID with that IED in the project SCD, and it
+is vendor-neutral: nothing in it knows whose relay it is.
+
+```python
+from py61850.scl import SclDocument, compare_ied
+
+scd = SclDocument.parse("station.scd")          # the reference
+cid = SclDocument.parse("running.cid")          # what the device serves
+result = compare_ied(scd, cid, ied_a="QPC1_TR1_UPC1")
+
+for row in result.category("subscriptions"):
+    print(row.kind, row.ref, row.verdict, row.fields, row.detail)
+print(result.noise, result.short_addresses)
+```
+
+The point is that most of what a plain diff of those two files reports is not a
+change. On one measured pair, 86 of 103 value differences were one reference
+spelled two ways, and 11 of 13 type differences were one type under two `id`s.
+So the result has three parts: **differences**, which are real; **noise**, which
+is counted with examples and never shown as a change; and **short addresses**,
+which are reported without interpretation.
+
+### Differences
+
+Every row is in one of five categories, in this order:
+
+- **communication**: the IED's `ConnectedAP` (subnetwork and `Address`), and
+  each `GSE`/`SMV`;
+- **control**: `GSEControl`, `SampledValueControl`, `ReportControl`,
+  `LogControl` and `SettingControl`, flattened to fields such as
+  `TrgOps.dchg`, plus each `DataSet` with the members found on one side only;
+- **subscriptions**: every `ExtRef`, and everything in the `LGOS`/`LSVS`
+  supervision nodes;
+- **model**: `LN`/`LN0`/`DOI` on one side only or with a changed `desc`, and
+  `LNodeType`s whose structure differs;
+- **values**: `DAI` values outside supervision, and `DAI`/`SDI` on one side
+  only.
+
+A row carries `category`, `kind`, `ref`, `verdict` (`different`, `only_a`,
+`only_b`) and `fields` as `(name, a, b)`. Three kinds also carry a `detail`:
+`ExtRefDetail`, `DataSetDetail` or `LnTypeDetail`. Rows are sorted by category,
+then by `ref`.
+
+**`ref` never contains the IED name.** It reads `CFG/LLN0.GoCB1` or
+`CON/CSWI1.Pos.Oper.ctlVal`, and for an `ExtRef` it is the `intAddr`. That keeps
+the two sides aligned when their IED names differ, which is the case when a
+relay runs another IED's CID and is compared with the IED the project assigns
+to it.
+
+**Inputs are paired by `intAddr`.** An engineering tool writes every input a
+device offers, including unmapped ones, so "mapped only on the relay" shows up
+as a source on one side against a placeholder on the other. It does not show up
+as an input present on one side only. Each mapped side gets an `ExtRefSource`
+(`ied`, `ref`, `cb`, `service`, `desc`), and `changed` lists the parts that
+differ. `service` and `desc` are looked up in a *publishers* document for both
+sides, because a CID never contains its publishers. That document defaults to
+the reference. When the lookup fails, the input's own `serviceType`, then its
+`pServT`, then its own `desc` are used.
+
+**Datasets are compared in order.** A GOOSE frame carries its dataset in member
+order and the subscriber decodes by position, so the same members in a
+different order count as a difference (`reordered`).
+
+### Noise
+
+- **`at_shorthand`**: Edition 2.1 lets `@` stand for the IED's own name in a
+  value. One side writes `@CFG` and the other the name followed by `CFG`. This
+  also applies to a reference to a logical device alone, which is what
+  `GrRef.setSrcRef` holds. If `@` expands to a different value, that is a
+  difference.
+- **`type_renamed`**: the same `LNodeType` under a different `id`. Types are
+  compared by structure all the way down, so the rule covers ids renamed in
+  either direction and ids swapped between two types. A renamed type whose
+  structure differs is a `model` row, and so is one `id` that means two
+  different types.
+  `same_data_type` is unchanged; it compares `id` deliberately and is still the
+  right test for an import.
+- **`edition`**: an attribute missing from a file whose edition does not define
+  it, so that file could not have written it.
+
+**The edition rule is measured, not generated.** Neither generated table can say
+which attributes exist in which edition. `_content_models` holds element names
+from 2007B4 only, and `_nsd_types` holds data-object classes. The rule is
+therefore a short hand-written table backed by two pieces of evidence. First,
+an exporter that writes a CID in 2007B with no release drops `pServT` on every
+input (19 on one relay). Second, IEC's 2007B and 2007B4 schema packages, which
+this repository does not ship, were checked by hand: `tExtRef` gains exactly
+`pServT`, `pLN`, `pDO` and `pDA`, and no other element the comparison reads
+gains an attribute. Only an absence on the older side is excused. A value that
+differs while both sides carry it is always reported.
+
+### Short addresses
+
+A changed `sAddr` goes into `short_addresses` and nowhere else, as
+`(ref, a, b)`. Its grammar belongs to the vendor that wrote the file, so
+deciding whether `db:GBFO1` → `db:GBFO2` is a renumbering or a remapped input is
+left to a vendor library. The caller passes `short_address(element)` to define
+what a short address is. The default reads `sAddr`. A vendor that writes the
+address in its own attribute in some files supplies a reader for that. The same
+reader is applied to template `DA`/`BDA`, so moving the address to another
+attribute does not make every type look changed.
+
+### Not compared
+
+`Private` elements and foreign-namespace content (vendor material, apart from
+what the short-address reader reads), `Text`, `Services`, and the `IED`
+element's own attributes. The last of these are summarised per side in
+`SideSummary`, along with the `Header`, the edition from the `SCL` root, and
+the last `History` item's `when`/`who`. A `Header` version is shown but is not
+treated as a change: on 32 relays of one station every version differed from
+the project's, including relays with no real differences.
+
+### Measured
+
+These were run locally on one real pair, a 30 MB SCD and one relay's 0.8 MB CID
+(both 2007B4), which are not part of the repository.
+
+- With parsing excluded, the comparison takes about 50 ms. Parsing the SCD
+  takes 0.7 s.
+- The result is 23 rows and 3 `at_shorthand` noise, with no short-address
+  differences.
+- Each of the SCD's 32 IEDs compared with itself gives zero rows, zero noise
+  and zero short addresses. That includes a gateway whose logical nodes sit
+  directly under an access point and whose inputs have no `intAddr`.
+
+### Surface
+
+`py61850.scl.__all__` goes from **132 to 146** names. Nothing was removed and no
+existing name changed meaning. The new names are `compare_ied`,
+`IedComparison`, `SideSummary`, `Difference`, `FieldChange`, `ExtRefSource`,
+`ExtRefDetail`, `DataSetDetail`, `LnTypeDetail`, `ShortAddressDifference`,
+`Noise`, `NoiseExample`, `COMPARE_CATEGORIES` and `NOISE_KINDS`. They are all
+frozen dataclasses or constants.
+
+---
+
 ## 0.6.0 — 2026-09-29
 
 **File downloads can retry and resume.** It is opt-in in the library and on by

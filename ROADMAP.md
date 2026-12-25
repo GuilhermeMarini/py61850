@@ -182,6 +182,29 @@ in `CHANGELOG.md`.
 
 ---
 
+## 0.7 — Comparing one IED in two SCL files ✅ (unreleased)
+
+Adds a comparison on top of the reader, built for a relay's running CID against
+that IED in the project SCD. It is vendor-neutral.
+
+- ✅ **`compare_ied`** returns differences in five categories (communication,
+      control, subscriptions, model, values). Rows are named by references that
+      carry no IED name, so the two sides stay aligned when the IED names
+      differ.
+- ✅ **Noise is counted and never treated as a change**: Edition 2.1's `@`
+      shorthand, types renamed but structurally equal, and attributes the older
+      edition does not define. Noise never hides a real change. The edition
+      table is measured, not generated, and `CHANGELOG.md` gives the evidence.
+- ✅ **Inputs are paired by `intAddr`**, so an input that has a source on one
+      side and a placeholder on the other is reported as mapped on one side,
+      not as present on one side. Sources are resolved in a publishers
+      document shared by both sides.
+- ✅ **Short addresses go in their own bucket, uninterpreted.** The caller's
+      reader decides what one is, which is how a vendor library attaches its
+      own grammar without adding vendor code to this package.
+
+---
+
 ## 1.0 — MMS simulation 🧭
 
 **Goal:** read an SCL file (`.scd` / `.cid` / `.icd`) and stand up a virtual IED
