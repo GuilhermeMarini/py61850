@@ -270,7 +270,9 @@ for row in result.differences:          # by category, then by reference
 The result separates real differences from noise. Noise is something a plain
 diff reports that is not a change: Edition 2.1's `@` shorthand, a type exported
 under a new `id`, or an attribute the older file's edition does not define. It
-is counted with examples and never reported as a change. Short addresses
+is counted with examples and never reported as a change. What the schema itself
+makes one value is neither: an attribute left at its default, an empty `prefix`
+on an input, or a MAC address in lower case. Short addresses
 (`sAddr`) are returned uninterpreted, and the caller supplies the reader, which
 is how a vendor library adds its own grammar. `CHANGELOG.md` describes all of
 it.

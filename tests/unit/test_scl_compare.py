@@ -682,12 +682,14 @@ class TestSubscriptions(_Pair):
         result = self.compare(subscriber(no_addr), subscriber())
         self.assertEqual([d.verdict for d in result.differences], ["only_a"])
 
-    def test_a_repeated_internal_address_pairs_in_document_order(self):
+    def test_an_address_repeated_within_one_node_pairs_in_document_order(self):
+        # Across nodes the node tells two such inputs apart (see
+        # TestInputsByNode); inside one node nothing does but their order.
         result = self.compare(
             subscriber(mapped("VB001", do="Ind1"), mapped("VB001", do="Ind2")),
             subscriber(mapped("VB001", do="Ind1"), mapped("VB001", do="Ind3")))
         self.assertEqual(self.rows(result), [
-            ("subscriptions", "ExtRef", "VB001 #2", "different")])
+            ("subscriptions", "ExtRef", "VB001 in CFG/LLN0 #2", "different")])
 
 
 class TestEditionOnlyAttributes(_Pair):
@@ -746,6 +748,16 @@ class TestEditionOnlyAttributes(_Pair):
                            placeholder("VB001", pServT="SMV"))
         self.assertEqual(self.fields(result.differences[0]),
                          {("pServT", "GOOSE", "SMV")})
+
+    def test_an_input_on_one_side_only_is_reported_whole(self):
+        # The rule excuses an attribute missing from the other side's input;
+        # an input the other side does not have at all has nothing to excuse.
+        result = self.pair(placeholder("VB002", pServT="GOOSE"), "")
+        difference = self.one(result, "ExtRef", "VB002")
+        self.assertEqual(difference.verdict, "only_a")
+        self.assertEqual(self.fields(difference),
+                         {("LN", "CFG/LLN0", None), ("pServT", "GOOSE", None)})
+        self.assertIsNone(self.noise(result, "edition"))
 
 
 class TestDifferentIedNames(_Pair):
@@ -889,6 +901,337 @@ class TestAtShorthand(_Pair):
         # IED1: the value names another IED and must not be read as `@`.
         result = self.pair("@XCFG/LLN0.DS1", "IED1XCFG/LLN0.DS1")
         self.assertEqual(len(result.differences), 1)
+
+
+class TestPServTServiceFollowsTheEditionRule(_Pair):
+    """A service read from `pServT` is one an older file could not write."""
+
+    def ref(self, **attrs):
+        # An unknown publisher and no `serviceType`: only `pServT` says which
+        # service the input takes.
+        return mapped("VB001", ied="GONE", desc="52a", **attrs).replace(
+            ' serviceType="GOOSE"', "")
+
+    def test_a_service_known_only_from_pservt_is_not_held_against_an_older_file(self):
+        result = self.compare(station(ln0=fx.inputs(self.ref(pServT="GOOSE"))),
+                              station(ln0=fx.inputs(self.ref()), release=None))
+        self.assertEqual(result.differences, ())
+        self.assertEqual(self.noise(result, "edition").count, 1)
+        # A file of the same edition could have written it, so there it is a
+        # difference, in the source as in the attribute.
+        result = self.compare(station(ln0=fx.inputs(self.ref(pServT="GOOSE"))),
+                              station(ln0=fx.inputs(self.ref())))
+        self.assertEqual(self.one(result, "ExtRef", "VB001").detail.changed,
+                         ("service",))
+
+
+class TestEmptyAddressingAttributes(_Pair):
+    def ref(self, **attrs):
+        return fx.ext_ref(intAddr="VB001", iedName="PUB1", ldInst="CFG",
+                          lnClass="LLN0", doName="Mod", daName="stVal",
+                          srcLDInst="CFG", srcLNClass="LLN0", srcCBName="GoCB1",
+                          serviceType="GOOSE", desc="52a", **attrs)
+
+    def test_an_empty_prefix_or_instance_is_the_same_as_none(self):
+        # `LLN0` has no instance and few nodes a prefix; one tool writes the
+        # attributes empty, another leaves them out.
+        empty = self.ref(prefix="", lnInst="", srcPrefix="", srcLNInst="")
+        result = self.compare(subscriber(empty), subscriber(self.ref()))
+        self.assertEqual(result.differences, ())
+        result = self.compare(subscriber(self.ref(prefix="")),
+                              subscriber(self.ref(prefix="X")))
+        self.assertEqual(self.fields(self.one(result, "ExtRef", "VB001")),
+                         {("prefix", "", "X")})
+
+
+class TestSchemaDefaults(_Pair):
+    """An attribute left out takes its schema default; writing it out is not a
+    change. The defaults are each side's own edition's."""
+
+    EXPLICIT = (
+        '<GSEControl name="GoCB1" datSet="DS1" appID="G1" confRev="1" desc=""'
+        ' type="GOOSE" fixedOffs="false" securityEnable="None"/>'
+        '<SampledValueControl name="SV1" datSet="DS1" smvID="SV1" confRev="1"'
+        ' smpRate="80" nofASDU="1" multicast="true" smpMod="SmpPerPeriod"'
+        ' securityEnable="None"><SmvOpts refreshTime="false"'
+        ' sampleSynchronized="true" sampleRate="false" dataSet="false"'
+        ' security="false" timestamp="false" synchSourceId="false"/>'
+        '</SampledValueControl>'
+        '<ReportControl name="RCB1" datSet="DS1" confRev="1" rptID="R1"'
+        ' intgPd="0" buffered="false" bufTime="0" indexed="true">'
+        '<TrgOps dchg="false" qchg="false" dupd="false" period="false" gi="true"/>'
+        '<OptFields seqNum="false" timeStamp="false" dataSet="false"'
+        ' reasonCode="false" dataRef="false" entryID="false" configRef="false"'
+        ' bufOvfl="true"/><RptEnabled max="1" desc="">'
+        '<ClientLN iedName="HMI" ldInst="LD0" prefix="" lnClass="IHMI" lnInst="1"/>'
+        '</RptEnabled></ReportControl>'
+        '<LogControl name="L1" datSet="DS1" logName="L1" intgPd="0"'
+        ' logEna="true" reasonCode="true" bufTime="0" lnClass="LLN0" prefix=""/>'
+        '<SettingControl numOfSGs="6" actSG="1" desc=""/>')
+    IMPLICIT = (
+        '<GSEControl name="GoCB1" datSet="DS1" appID="G1" confRev="1"/>'
+        '<SampledValueControl name="SV1" datSet="DS1" smvID="SV1" confRev="1"'
+        ' smpRate="80" nofASDU="1"><SmvOpts/></SampledValueControl>'
+        '<ReportControl name="RCB1" datSet="DS1" confRev="1" rptID="R1">'
+        '<TrgOps/><OptFields/><RptEnabled>'
+        '<ClientLN iedName="HMI" ldInst="LD0" lnClass="IHMI" lnInst="1"/>'
+        '</RptEnabled></ReportControl>'
+        '<LogControl name="L1" datSet="DS1" logName="L1"/>'
+        '<SettingControl numOfSGs="6"/>')
+
+    def test_control_blocks_written_out_at_their_defaults_are_unchanged(self):
+        result = self.compare(station(ln0=self.EXPLICIT), station(ln0=self.IMPLICIT))
+        self.assertEqual(result.differences, ())
+        # Not the default is still a change, reported as each file wrote it.
+        result = self.compare(
+            station(ln0=self.EXPLICIT.replace('buffered="false"', 'buffered="true"')),
+            station(ln0=self.IMPLICIT))
+        self.assertEqual(self.fields(self.one(result, "ReportControl", "CFG/LLN0.RCB1")),
+                         {("buffered", "true", None)})
+
+    def test_an_empty_description_is_the_default_one(self):
+        # Edition 2 gives `desc` the default "" everywhere; an input whose
+        # description is empty has none, and takes the publisher's.
+        def side(desc):
+            dataset = fx.dataset("DS1", fcdas=members("Ind1"), desc=desc)
+            attr = "" if desc is None else f' desc="{desc}"'
+            ref = mapped("VB001", **({} if desc is None else {"desc": desc}))
+            return station(ln0=dataset + fx.inputs(ref),
+                           lns=ggio(fx.doi("Ind1").replace("<DOI ", f"<DOI{attr} "))
+                           .replace("<LN ", f"<LN{attr} "),
+                           extra=publisher())
+        self.assertEqual(self.compare(side(""), side(None)).differences, ())
+        self.assertEqual(self.compare(side(None), side("")).differences, ())
+
+    def test_an_instance_attribute_left_out_is_what_its_type_declares(self):
+        # Edition 2 gives a `DAI`'s valKind and valImport no default and its
+        # `DA`'s one: an instance that leaves them out takes the type's.
+        def side(dai, da_extra=None):
+            das = [dict(SPS_DAS[0]), dict(SPS_DAS[1], **(da_extra or {}))]
+            return station(lns=ggio(fx.doi("Ind1", dai)), templates=pool(
+                ggio_type("T_GGIO"), fx.do_type("T_SPS", "SPS", das=das)))
+        written = '<DAI name="dU" valKind="Set" valImport="false"><Val>x</Val></DAI>'
+        left_out = fx.dai("dU", val="x")
+        self.assertEqual(self.compare(side(written), side(left_out)).differences, ())
+        declared = {"valKind": "RO", "valImport": "true"}
+        result = self.compare(side(written, declared), side(left_out, declared))
+        self.assertEqual(self.fields(self.one(result, "DAI", "CFG/GGIO1.Ind1.dU")),
+                         {("valKind", "Set", None), ("valImport", "false", None)})
+
+    def test_an_edition_1_file_takes_edition_1s_defaults(self):
+        # 1.7 gives a `DAI`'s valKind the default "Set" outright, whatever the
+        # type declares; Edition 2 took that default away.
+        def side(dai, version):
+            das = [dict(SPS_DAS[0]), dict(SPS_DAS[1], valKind="RO")]
+            return station(lns=ggio(fx.doi("Ind1", dai)), version=version,
+                           revision=None, release=None, templates=pool(
+                               ggio_type("T_GGIO"), fx.do_type("T_SPS", "SPS", das=das)))
+        written = '<DAI name="dU" valKind="Set"><Val>x</Val></DAI>'
+        left_out = fx.dai("dU", val="x")
+        self.assertEqual(self.compare(side(written, None), side(left_out, None))
+                         .differences, ())
+
+    def test_a_type_attribute_left_at_its_default_is_the_same_type(self):
+        explicit = fx.do_type("T_SPS", "SPS", das=[
+            dict(SPS_DAS[0], dchg="false", qchg="false", dupd="false", count="0",
+                 valKind="Set", valImport="false"), SPS_DAS[1]])
+        lnode = ggio_type("T_GGIO").replace('type="T_SPS"/>', 'type="T_SPS" transient="false"/>')
+        result = self.compare(
+            station(lns=ggio(), templates=pool(lnode, explicit)),
+            station(lns=ggio(), templates=pool(ggio_type("T_GGIO"),
+                                               fx.do_type("T_SPS", "SPS", das=SPS_DAS))))
+        self.assertEqual(result.differences, ())
+
+
+class TestEditionOnlyOptions(_Pair):
+    def test_a_sampled_value_option_an_older_file_could_not_write_is_noise(self):
+        # 2007B4 added `SmvOpts@synchSourceId`.
+        def side(opts, **edition):
+            return station(ln0=fx.smv_control("SV1", "DS1", body=fx.smv_opts(**opts)),
+                           **edition)
+        result = self.compare(side({"synchSourceId": "true"}),
+                              side({}, release=None))
+        self.assertEqual(result.differences, ())
+        self.assertEqual(
+            [(e.ref, e.name, e.a, e.b) for e in self.noise(result, "edition").examples],
+            [("CFG/LLN0.SV1", "SmvOpts.synchSourceId", "true", None)])
+
+
+class TestHexadecimalAddresses(_Pair):
+    def test_letter_case_in_a_hexadecimal_parameter_is_not_a_change(self):
+        def side(mac, appid, vlan):
+            return station(comm=comm(fx.connected_ap("IED1", body=fx.gse(
+                "CFG", "GoCB1", fx.address(MAC_Address=mac, APPID=appid,
+                                           VLAN_ID=vlan)))))
+        result = self.compare(side("01-0c-cd-01-00-0a", "00ab", "00a"),
+                              side("01-0C-CD-01-00-0A", "00AB", "00A"))
+        self.assertEqual(result.differences, ())
+        result = self.compare(side("01-0c-cd-01-00-0a", "00ab", "00a"),
+                              side("01-0C-CD-01-00-0B", "00AB", "00A"))
+        self.assertEqual(self.fields(self.one(result, "GSE", "CFG/LLN0.GoCB1")),
+                         {("MAC-ADDRESS", "01-0c-cd-01-00-0a", "01-0C-CD-01-00-0B")})
+
+
+class TestInputsByNode(_Pair):
+    """An input belongs to a logical node; the node is part of what it is."""
+
+    def test_an_input_that_moved_to_another_node_says_so(self):
+        result = self.compare(
+            station(ln0=fx.inputs(mapped("VB001", desc="52a")), lns=ggio(),
+                    extra=publisher()),
+            station(lns=ggio(fx.inputs(mapped("VB001", desc="52a"))),
+                    extra=publisher()))
+        difference = self.one(result, "ExtRef", "VB001")
+        self.assertEqual((difference.verdict, difference.detail.changed),
+                         ("different", ()))
+        self.assertEqual(self.fields(difference),
+                         {("LN", "CFG/LLN0", "CFG/GGIO1")})
+
+    def test_an_address_repeated_across_nodes_pairs_by_node(self):
+        def side(*insts):
+            return station(lns="".join(
+                ggio(fx.inputs(mapped("VB001", do=f"Ind{inst}", desc="x")), inst=inst)
+                for inst in insts), extra=publisher())
+        # The same two inputs, their nodes declared in the other order.
+        result = self.compare(side("1", "2"), side("2", "1"))
+        self.assertEqual(result.differences, ())
+        result = self.compare(side("1", "2"), side("1"))
+        self.assertEqual(self.rows(result), [
+            ("subscriptions", "ExtRef", "VB001 in CFG/GGIO2", "only_a"),
+            ("model", "LN", "CFG/GGIO2", "only_a")])
+
+
+class TestOwnDataUnderTwoNames(_Pair):
+    """An input bound to the IED's own data names the IED, by name or by `@`:
+    under two IED names it is still the same input."""
+
+    def side(self, name, ied_name, service="GOOSE", **attrs):
+        if service is not None:
+            attrs["serviceType"] = service
+        ref = fx.ext_ref(iedName=ied_name, ldInst="CFG", lnClass="GGIO", lnInst="1",
+                         doName="Ind1", daName="stVal", srcLDInst="CFG",
+                         srcLNClass="LLN0", srcCBName="GoCB1", **attrs)
+        return station(name=name, ln0=fx.inputs(ref) + fx.gse_control("GoCB1", "DS1"),
+                       lns=ggio(fx.doi("Ind1").replace("<DOI ", '<DOI desc="Own" ')))
+
+    def compare_names(self, a_text, b_text, **kwargs):
+        return self.compare(a_text, b_text, ied_a="IED1", ied_b="IED2", **kwargs)
+
+    def test_an_input_bound_to_its_own_ied_is_the_same_under_either_name(self):
+        result = self.compare_names(self.side("IED1", "IED1", intAddr="VB001"),
+                                    self.side("IED2", "IED2", intAddr="VB001"))
+        self.assertEqual(result.differences, ())
+
+    def test_the_relative_spelling_is_the_shorthand(self):
+        result = self.compare_names(self.side("IED1", "@", intAddr="VB001"),
+                                    self.side("IED2", "IED2", intAddr="VB001"))
+        self.assertEqual(result.differences, ())
+        self.assertEqual(self.noise(result, "at_shorthand").count, 1)
+
+    def test_an_own_source_is_resolved_in_its_own_document(self):
+        # The reference document holds an unrelated IED2, publishing a GoCB1
+        # of another kind; the device's own IED2 is in the device's file.
+        unrelated = publisher(name="IED2", cb="SampledValueControl", desc="Unrelated")
+        a = station(name="IED1", ln0=fx.inputs(placeholder("VB001")), extra=unrelated)
+        b = self.side("IED2", "IED2", service=None, intAddr="VB001")
+        source = self.one(self.compare_names(a, b), "ExtRef", "VB001").detail.b
+        self.assertEqual((source.service, source.desc), ("GOOSE", "Own"))
+
+    def test_an_own_input_with_no_internal_address_pairs_under_either_name(self):
+        result = self.compare_names(self.side("IED1", "IED1"), self.side("IED2", "IED2"))
+        self.assertEqual(result.differences, ())
+
+
+class TestIdentifiersUnderTwoNames(_Pair):
+    def side(self, name, prefix):
+        return station(name=name, ln0=(
+            f'<GSEControl name="GoCB1" datSet="DS1" appID="{prefix}_GO1" confRev="1"/>'
+            f'<SampledValueControl name="SV1" datSet="DS1" smvID="{prefix}_SV1"'
+            f' confRev="1" smpRate="80" nofASDU="1"><SmvOpts/></SampledValueControl>'
+            f'<ReportControl name="URCB1" datSet="DS1" confRev="1"'
+            f' rptID="{prefix}CFG/LLN0$RP$URCB1"><OptFields/></ReportControl>'))
+
+    def test_an_identifier_built_on_the_ied_name_follows_the_name(self):
+        result = self.compare(self.side("IED1", "IED1"), self.side("IED2", "IED2"),
+                              ied_a="IED1", ied_b="IED2")
+        self.assertEqual(result.differences, ())
+
+    def test_the_same_identifier_text_under_two_names_is_a_change(self):
+        # On IED2, `IED1_GO1` is built on another IED's name.
+        result = self.compare(self.side("IED1", "IED1"), self.side("IED2", "IED1"),
+                              ied_a="IED1", ied_b="IED2")
+        self.assertEqual([d.kind for d in result.differences],
+                         ["GSEControl", "SampledValueControl", "ReportControl"])
+
+
+class TestSameTextUnderTwoNames(_Pair):
+    def test_one_reference_text_naming_two_devices_is_a_change(self):
+        # `IED1CFG/LLN0.GoCB1` is IED1's own block in IED1's file, and a
+        # foreign IED's in IED2's.
+        def side(name):
+            return station(name=name, lns=ggio(fx.doi("Ind1", fx.dai(
+                "dU", val="IED1CFG/LLN0.GoCB1"))))
+        result = self.compare(side("IED1"), side("IED2"), ied_a="IED1", ied_b="IED2")
+        self.assertEqual(self.rows(result),
+                         [("values", "DAI", "CFG/GGIO1.Ind1.dU", "different")])
+
+
+def nested_types(depth, width):
+    """An `LLN0` type whose `Mod.stVal` is ``depth`` structures deep, each
+    holding ``width`` members of the next: ``width ** depth`` leaves if the
+    structure is expanded, ``depth`` types if it is not. Every member carries
+    a short address, for a reader to count."""
+    das = [fx.da_type(f"S{k}", bdas=[
+        {"name": f"m{i}", "bType": "Struct", "type": f"S{k + 1}", "sAddr": f"a{k}"}
+        for i in range(width)]) for k in range(depth)]
+    das.append(fx.da_type(f"S{depth}", bdas=[
+        {"name": "v", "bType": "BOOLEAN", "sAddr": "leaf"}]))
+    return fx.templates(
+        fx.lnode_type("T_LLN0", "LLN0", dos=[("Mod", "T_DEEP")]),
+        fx.do_type("T_DEEP", "INC", das=[
+            {"name": "stVal", "fc": "ST", "bType": "Struct", "type": "S0"}]),
+        *das)
+
+
+class TestAdversarialTypes(_Pair):
+    """Type declarations come from the files compared; a crafted file must not
+    make a comparison exponential or exhaust the stack."""
+
+    def test_comparing_types_costs_their_number_not_their_expansion(self):
+        # A short address the reader returns as an object that counts how
+        # often it is compared: the comparison's work, observed through the
+        # public API. Expanded, 16 levels of two members are 65,536 leaves.
+        calls = [0]
+
+        class Counted(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                calls[0] += 1
+                return str.__eq__(self, other)
+
+        def reader(el):
+            value = el.get("sAddr")
+            return None if value is None else Counted(value)
+
+        text = station(templates=nested_types(16, 2))
+        result = self.compare(text, text, short_address=reader)
+        self.assertEqual(result.differences, ())
+        self.assertLess(calls[0], 20 * 16)
+
+    def test_a_type_nested_deeper_than_the_cap_is_refused(self):
+        # The cap is 32 types from an `LNodeType` down, against 5 measured on
+        # a 400-type project SCD. `LNodeType` and `DOType` are two of them.
+        within = station(templates=nested_types(29, 1))
+        self.assertEqual(self.compare(within, within).differences, ())
+        beyond = station(templates=nested_types(30, 1))
+        with self.assertRaises(SclError):
+            self.compare(beyond, beyond)
+
+    def test_a_chain_far_beyond_the_cap_is_refused_not_a_recursion_error(self):
+        deep = station(templates=nested_types(2000, 1))
+        with self.assertRaises(SclError):
+            self.compare(deep, deep)
 
 
 if __name__ == "__main__":

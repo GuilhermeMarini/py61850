@@ -68,10 +68,19 @@ device offers, including unmapped ones, so "mapped only on the relay" shows up
 as a source on one side against a placeholder on the other. It does not show up
 as an input present on one side only. Each mapped side gets an `ExtRefSource`
 (`ied`, `ref`, `cb`, `service`, `desc`), and `changed` lists the parts that
-differ. `service` and `desc` are looked up in a *publishers* document for both
-sides, because a CID never contains its publishers. That document defaults to
-the reference. When the lookup fails, the input's own `serviceType`, then its
-`pServT`, then its own `desc` are used.
+differ. `service` is looked up in a *publishers* document for both sides,
+because a CID never contains its publishers. That document defaults to the
+reference. When the lookup fails, the input's own `serviceType` is used, then
+its `pServT`. `desc` is the input's own unless it is empty, and otherwise the
+publisher's description of the source data. An input bound to its own IED is
+resolved in its own side's document, where the name cannot belong to another
+IED.
+
+**An input belongs to a logical node.** The node is the `LN` field of its row,
+reported when the input moved. Where an `intAddr` repeats, on either side,
+inputs are paired by address and node, with a `ref` such as `VB001 in
+CFG/GGIO1`. Only inputs that still collide, inside one node, are paired in
+document order.
 
 **Datasets are compared in order.** A GOOSE frame carries its dataset in member
 order and the subscriber decodes by position, so the same members in a
@@ -92,7 +101,9 @@ different order count as a difference (`reordered`).
   `same_data_type` is unchanged; it compares `id` deliberately and is still the
   right test for an import.
 - **`edition`**: an attribute missing from a file whose edition does not define
-  it, so that file could not have written it.
+  it, so that file could not have written it. That includes the input's
+  service when only `pServT` gives it. The rule applies between two elements
+  both sides have. An input or block on one side only is reported whole.
 
 **The edition rule is measured, not generated.** Neither generated table can say
 which attributes exist in which edition. `_content_models` holds element names
@@ -100,10 +111,59 @@ from 2007B4 only, and `_nsd_types` holds data-object classes. The rule is
 therefore a short hand-written table backed by two pieces of evidence. First,
 an exporter that writes a CID in 2007B with no release drops `pServT` on every
 input (19 on one relay). Second, IEC's 2007B and 2007B4 schema packages, which
-this repository does not ship, were checked by hand: `tExtRef` gains exactly
-`pServT`, `pLN`, `pDO` and `pDA`, and no other element the comparison reads
-gains an attribute. Only an absence on the older side is excused. A value that
-differs while both sides carry it is always reported.
+this repository does not ship, were checked by hand, element by element. That
+includes the elements declared inside another type, such as `SmvOpts`. Two
+elements the comparison reads gain attributes: `tExtRef` gains exactly
+`pServT`, `pLN`, `pDO` and `pDA`, and `SmvOpts` gains `synchSourceId`. Nothing
+else changes. 2007B4 is the newest edition in the table. A 2007C5 file, which
+adds `uuid` attributes throughout, still shows those as changes against an
+older one. Only an absence on the older side is excused. A value that differs
+while both sides carry it is always reported.
+
+### What the schema makes equal
+
+Some differences are not changes because the schema defines both spellings as
+the same value. These are neither rows nor noise, and a row's `fields` still
+show what each file wrote:
+
+- **An attribute left out, against the same attribute written at its default.**
+  The defaults are taken from the XSD: each side's own edition's for the
+  elements compared field by field, and the same table in every edition for
+  type declarations. Edition 2 (2007B and 2007B4, which agree) covers:
+  - `desc=""` on `LN`, `LN0`, `DOI`, `SDI`, `DAI`, `DataSet`, `ExtRef`, the
+    four control blocks, `SettingControl`, `RptEnabled` and `ClientLN`;
+  - `GSEControl` `type`, `fixedOffs`, `securityEnable`;
+  - `SampledValueControl` `multicast`, `smpMod`, `securityEnable`;
+  - `ReportControl` `intgPd`, `buffered`, `bufTime`, `indexed`;
+  - `LogControl` `intgPd`, `prefix`, `lnClass`, `logEna`, `reasonCode`,
+    `bufTime`;
+  - `SettingControl` `actSG`, and `RptEnabled` `max`;
+  - every `TrgOps`, `OptFields` and `SmvOpts` attribute;
+  - `ClientLN` `prefix`.
+
+  Edition 1 (1.7) declares a subset. Two of its defaults differ:
+  `DAI@valKind` defaults to `Set`, and `SmvOpts@sampleSynchronized` to `false`
+  (fixed `true` in Edition 2). For types: `DO@transient`, `SDO@count`,
+  `DA`/`BDA` `valKind`, `count` and `valImport`, `DA` `dchg`/`qchg`/`dupd`, and
+  `ProtNs@type`. Edition 2 gives a `DAI`'s `valKind` and `valImport` no default
+  while giving its `DA`'s one, so a `DAI` that leaves them out is read as what
+  its type declares.
+- **An empty `prefix`, `lnInst`, `srcPrefix` or `srcLNInst` on an `ExtRef`**,
+  against none. `extref`'s own matching already reads them that way.
+- **A hexadecimal `MAC-ADDRESS`, `APPID` or `VLAN-ID` in a different letter
+  case.**
+
+### Under two IED names
+
+When the two IED names differ, every spelling of an IED's own name is read
+against that side's name, and `@` is read the same way. That covers `DAI`
+values, an `ExtRef`'s `iedName` (and the key of an input with no `intAddr`),
+and a control block's `appID`, `smvID` and `rptID`. Two IEDs that each name
+themselves therefore line up. The same text naming one side's own IED and the
+other side's foreign one is reported as a change. An identifier is matched on
+the leading name alone, because on one project SCD all 51 `appID`s and
+`smvID`s are the IED name followed by `_` and a suffix, never by a logical
+device.
 
 ### Short addresses
 
@@ -135,9 +195,21 @@ These were run locally on one real pair, a 30 MB SCD and one relay's 0.8 MB CID
   takes 0.7 s.
 - The result is 23 rows and 3 `at_shorthand` noise, with no short-address
   differences.
+- The deepest type nesting is 5, from an `LNodeType` to an `EnumType`. This
+  holds for all 400 of the SCD's `LNodeType`s and for the CID's.
 - Each of the SCD's 32 IEDs compared with itself gives zero rows, zero noise
   and zero short addresses. That includes a gateway whose logical nodes sit
   directly under an access point and whose inputs have no `intAddr`.
+
+### Crafted input
+
+The type declarations come from the files being compared. Each distinct
+structure is interned once, as a token shared by both documents. Comparing two
+types is then a single integer comparison, and the work is linear in the number
+of types. Take a type that holds two members of the next type, 16 levels deep.
+Comparing it makes 33 short-address comparisons, against 196,606 when the two
+expanded trees are compared. A type nested more than **32** types deep raises
+`SclError` instead of exhausting the stack.
 
 ### Surface
 

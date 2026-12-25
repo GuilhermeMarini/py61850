@@ -195,10 +195,14 @@ that IED in the project SCD. It is vendor-neutral.
       shorthand, types renamed but structurally equal, and attributes the older
       edition does not define. Noise never hides a real change. The edition
       table is measured, not generated, and `CHANGELOG.md` gives the evidence.
-- ✅ **Inputs are paired by `intAddr`**, so an input that has a source on one
-      side and a placeholder on the other is reported as mapped on one side,
-      not as present on one side. Sources are resolved in a publishers
-      document shared by both sides.
+      Values the schema makes equal, such as attributes at their XSD default,
+      are not reported at all.
+- ✅ **Inputs are paired by `intAddr`**, and also by node where an address
+      repeats. An input that has a source on one side and a placeholder on
+      the other is therefore reported as mapped on one side, not as present
+      on one side. Sources are resolved in a publishers document shared by
+      both sides; an input bound to its own IED is resolved in its own side's
+      document.
 - ✅ **Short addresses go in their own bucket, uninterpreted.** The caller's
       reader decides what one is, which is how a vendor library attaches its
       own grammar without adding vendor code to this package.
