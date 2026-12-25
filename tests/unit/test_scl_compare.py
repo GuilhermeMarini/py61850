@@ -1234,5 +1234,106 @@ class TestAdversarialTypes(_Pair):
             self.compare(deep, deep)
 
 
+def nested(tag, depth, inner="", **attrs):
+    """``depth`` ``tag`` elements, one inside the next, ``inner`` innermost."""
+    attr = "".join(f' {k}="{v}"' for k, v in attrs.items())
+    return f"<{tag}{attr}>" * depth + inner + f"</{tag}>" * depth
+
+
+class TestAdversarialNesting(_Pair):
+    """Element nesting comes from the files compared too: past the cap a
+    comparison refuses with `SclError` rather than exhaust the stack. The cap
+    is 128 elements, against 11 for a whole real document."""
+
+    def test_structures_nested_past_the_cap_are_refused(self):
+        def side(depth):
+            return station(lns=ggio(fx.doi("Ind1", nested(
+                "SDI", depth, fx.dai("x", val="1"), name="s"))))
+        self.assertEqual(self.compare(side(100), side(100)).differences, ())
+        with self.assertRaises(SclError):
+            self.compare(side(1000), side(1000))
+
+    def test_a_type_element_nested_past_the_cap_is_refused(self):
+        def side(depth):
+            sps = ('<DOType id="T_SPS" cdc="SPS"><DA name="stVal" fc="ST"'
+                   f' bType="BOOLEAN">{nested("X", depth)}</DA></DOType>')
+            return station(lns=ggio(), templates=pool(ggio_type("T_GGIO"), sps))
+        self.assertEqual(self.compare(side(100), side(100)).differences, ())
+        with self.assertRaises(SclError):
+            self.compare(side(1000), side(1000))
+
+    def test_nesting_through_types_is_refused_whichever_node_reaches_them_first(self):
+        # `T_SPS` nests `elements` deep; `T_GGIO` reaches it directly and
+        # `T_CHAIN` through 5 more DOTypes, 2 elements each. Once one node has
+        # built `T_SPS`, the next finds it ready-made: the refusal still holds.
+        def side(elements, first, second):
+            sps = ('<DOType id="T_SPS" cdc="SPS"><DA name="stVal" fc="ST"'
+                   f' bType="BOOLEAN">{nested("X", elements)}</DA></DOType>')
+            chain = [fx.do_type(f"C{k}", sdos=[("s", f"C{k + 1}" if k < 4 else "T_SPS")])
+                     for k in range(5)]
+            return station(
+                lns=ggio(ln_type=first) + ggio(inst="2", ln_type=second),
+                templates=pool(ggio_type("T_GGIO"), ggio_type("T_CHAIN", sps="C0"),
+                               sps, *chain))
+        for order in (("T_GGIO", "T_CHAIN"), ("T_CHAIN", "T_GGIO")):
+            # The chain reaches 3 + elements + 10 deep, the direct type 3 + elements.
+            self.assertEqual(self.compare(side(110, *order), side(110, *order)).differences, ())
+            with self.assertRaises(SclError, msg=order):
+                self.compare(side(120, *order), side(120, *order))
+
+    def test_a_control_block_nested_past_the_cap_is_refused(self):
+        def side(depth):
+            return station(ln0=fx.gse_control("GoCB1", "DS1", body=nested("Protocol", depth)))
+        self.assertEqual(self.compare(side(100), side(100)).differences, ())
+        with self.assertRaises(SclError):
+            self.compare(side(1000), side(1000))
+
+
+class TestTextAfterAComment(_Pair):
+    """The parser keeps comments, so text a comment interrupts is the
+    comment's tail. It is still the element's text; the comment's is not."""
+
+    def test_a_value_after_a_comment_is_the_value(self):
+        def side(val):
+            return station(lns=ggio(fx.doi("Ind1", f'<DAI name="dU"><Val>{val}</Val></DAI>')))
+        result = self.compare(side("<!-- note -->10"), side("20"))
+        self.assertEqual(self.fields(self.one(result, "DAI", "CFG/GGIO1.Ind1.dU")),
+                         {("Val", "10", "20")})
+        self.assertEqual(self.compare(side("<!-- note -->10"), side("10")).differences, ())
+
+    def test_type_text_after_a_comment_is_structure(self):
+        def side(*labels):
+            enum = "".join(f'<EnumVal ord="{i}">{label}</EnumVal>'
+                           for i, label in enumerate(labels))
+            return station(templates=fx.templates(
+                *COMMON_TYPES[:2], f'<EnumType id="E_ctl">{enum}</EnumType>'))
+        result = self.compare(side("status-only", "<!-- a -->direct"),
+                              side("status-only", "<!-- a -->sbo"))
+        self.assertEqual(self.rows(result), [("model", "lnType", "CFG/LLN0", "different")])
+        # The comment's own text is not the type's.
+        self.assertEqual(self.compare(side("status-only", "<!-- a -->direct"),
+                                      side("status-only", "<!-- b -->direct")).differences, ())
+
+    def test_control_block_text_after_a_comment_is_the_text(self):
+        def side(comment):
+            return station(ln0=fx.gse_control("GoCB1", "DS1", body=(
+                f'<IEDName>{comment}IED2</IEDName>'
+                f'<Protocol mustUnderstand="true">{comment}R-GOOSE</Protocol>')))
+        self.assertEqual(self.compare(side("<!-- c -->"), side("")).differences, ())
+
+
+class TestEmptyAddressingAcrossEditions(_Pair):
+    def test_an_empty_prefix_is_none_whatever_either_edition_defaults(self):
+        # 1.7 gives `ExtRef@prefix` the default ""; Edition 2 gives it none.
+        # Empty and absent are the same either way.
+        edition_1 = {"version": None, "revision": None, "release": None}
+        edition_2 = {"release": None}
+        for empty, absent in ((edition_1, edition_2), (edition_2, edition_1)):
+            result = self.compare(
+                station(ln0=fx.inputs(placeholder("VB001", prefix="")), **empty),
+                station(ln0=fx.inputs(placeholder("VB001")), **absent))
+            self.assertEqual(result.differences, (), empty)
+
+
 if __name__ == "__main__":
     unittest.main()

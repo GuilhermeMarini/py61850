@@ -149,7 +149,9 @@ show what each file wrote:
   while giving its `DA`'s one, so a `DAI` that leaves them out is read as what
   its type declares.
 - **An empty `prefix`, `lnInst`, `srcPrefix` or `srcLNInst` on an `ExtRef`**,
-  against none. `extref`'s own matching already reads them that way.
+  against none. `extref`'s own matching already reads them that way. This
+  holds across editions too: 1.7 gives `ExtRef@prefix` the default `""` and
+  Edition 2 gives it none, and neither default is consulted for these four.
 - **A hexadecimal `MAC-ADDRESS`, `APPID` or `VLAN-ID` in a different letter
   case.**
 
@@ -179,8 +181,11 @@ attribute does not make every type look changed.
 ### Not compared
 
 `Private` elements and foreign-namespace content (vendor material, apart from
-what the short-address reader reads), `Text`, `Services`, and the `IED`
-element's own attributes. The last of these are summarised per side in
+what the short-address reader reads), `Text`, comments, `Services`, and the
+`IED` element's own attributes. The parser keeps comments, so text a comment
+interrupts is that comment's tail: `<Val><!-- note -->10</Val>` is read as
+`10` wherever the comparison reads an element's own text -- a `Val`, a type
+declaration, a control block's children. The last of these are summarised per side in
 `SideSummary`, along with the `Header`, the edition from the `SCL` root, and
 the last `History` item's `when`/`who`. A `Header` version is shown but is not
 treated as a change: on 32 relays of one station every version differed from
@@ -210,6 +215,14 @@ of types. Take a type that holds two members of the next type, 16 levels deep.
 Comparing it makes 33 short-address comparisons, against 196,606 when the two
 expanded trees are compared. A type nested more than **32** types deep raises
 `SclError` instead of exhausting the stack.
+
+Element nesting comes from the files too. Past **128** elements -- `SDI`s
+below a `DOI`, a control block's children, or a type's elements below its
+`LNodeType` counted through every type they reference -- a comparison raises
+`SclError` as well. Measured on the same pair, a whole document is 11 elements
+deep, a `DOI` holds 4 levels, a control block 3, and an `LNodeType` reaches 9
+through its types; a chain of types at the 32 cap reaches 63. Parsing itself is
+not bounded by this.
 
 ### Surface
 

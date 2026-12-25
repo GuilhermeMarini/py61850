@@ -91,8 +91,9 @@ exposes for the parts it does not model, the `DOI`/`SDI`/`DAI` instance
 values and the raw type declarations. On a 30 MB SCD against a 0.8 MB CID,
 with both already parsed, one comparison takes about 50 ms. The type
 declarations come from the files compared, so comparing them costs their
-number rather than their expansion, and a type nested more than 32 types deep
-is refused with :class:`~py61850.errors.SclError`.
+number rather than their expansion, and a type nested more than 32 types deep,
+or elements nested more than 128 deep, are refused with
+:class:`~py61850.errors.SclError`.
 """
 
 from collections.abc import Callable
@@ -555,8 +556,8 @@ def compare_ied(a: SclDocument, b: SclDocument, *, ied_a: str,
     document.
 
     Raises :class:`~py61850.errors.SclError` when either IED is not in its
-    document, or when a type either IED's nodes compare by nests more than
-    32 types deep.
+    document, when a type either IED's nodes compare by nests more than
+    32 types deep, or when elements it compares nest more than 128 deep.
     """
     if ied_b is None:
         ied_b = ied_a
@@ -638,9 +639,11 @@ class _Run:
         """``FieldChange`` for every name whose value differs, by name.
 
         Reported as each file wrote it, ``None`` where it wrote nothing, and
-        compared as read: a name a side leaves out -- or writes empty, when
-        it is in ``empties`` -- takes that side's ``defaults``; a name in
-        ``reading`` is compared through :func:`_read_as`. The IED's own name
+        compared as read: a name in ``empties`` is unset both when a side
+        leaves it out and when it writes it empty, whatever either edition's
+        defaults say; any other name a side leaves out takes that side's
+        ``defaults``; a name in ``reading`` is compared through
+        :func:`_read_as`. The IED's own name
         written two ways is then one value, counted as ``at_shorthand``
         noise when one side writes ``@``; one text naming two different IEDs
         is two values, so a change.
@@ -651,10 +654,11 @@ class _Run:
             kind = reading.get(name)
             if va == vb and kind is None:
                 continue
-            ea = (defaults_a.get(name)
-                  if va is None or (va == "" and name in empties) else va)
-            eb = (defaults_b.get(name)
-                  if vb is None or (vb == "" and name in empties) else vb)
+            if name in empties:
+                ea, eb = va or None, vb or None
+            else:
+                ea = defaults_a.get(name) if va is None else va
+                eb = defaults_b.get(name) if vb is None else vb
             if kind is not None and ea is not None and eb is not None:
                 if _read_as(kind, ea, self.a) != _read_as(kind, eb, self.b):
                     out.append(FieldChange(name, va, vb))
@@ -1009,7 +1013,8 @@ class _Run:
                             (ln_a.ln_type, doi_a.get("name")),
                             (ln_b.ln_type, doi_b.get("name")))
 
-    def _instances(self, parent_ref, el_a, el_b, category, path_a, path_b):
+    def _instances(self, parent_ref, el_a, el_b, category, path_a, path_b,
+                   level=1):
         """The `SDI`/`DAI` instances under two matching parents, recursively.
 
         ``path_a``/``path_b`` name each parent from its node's `LNodeType`
@@ -1017,7 +1022,13 @@ class _Run:
         that leaves ``valKind``/``valImport`` out finds the `DA` or `BDA` it
         reads them from (:meth:`_Structure.at`). Only then: a `DAI` whose
         attributes both sides write has nothing to read from its type.
+
+        ``level`` is how deep the children are below the `DOI`; past
+        :data:`_MAX_ELEMENT_DEPTH` the comparison raises
+        :class:`~py61850.errors.SclError`.
         """
+        if level > _MAX_ELEMENT_DEPTH:
+            raise _too_nested(strip_ns((el_a if el_a is not None else el_b).tag))
         kids_a = _named(el_a, ("SDI", "DAI"))
         kids_b = _named(el_b, ("SDI", "DAI"))
         for key in sorted(kids_a.keys() | kids_b.keys()):
@@ -1056,7 +1067,8 @@ class _Run:
             if changes:
                 self.add(category, tag, ref, "different", changes)
             if tag == "SDI":
-                self._instances(ref, kid_a, kid_b, category, below_a, below_b)
+                self._instances(ref, kid_a, kid_b, category, below_a, below_b,
+                                level + 1)
 
     def _value_changes(self, ref, dai_a, dai_b) -> list[FieldChange]:
         """The `Val` differences of one `DAI`, one field per setting group.
@@ -1115,6 +1127,16 @@ _NOT_STRUCTURE = frozenset({"id", "desc", "iedType", "sAddr"})
 #: `DOType`, two `DAType`s and an `EnumType` -- and so is its CID's.
 _MAX_TYPE_DEPTH = 32
 
+#: How many elements deep a comparison follows nested elements before it
+#: refuses: `SDI`s below a `DOI`, a control block's children below it, and a
+#: type's elements below its `LNodeType`, through every type they reference.
+#: Like the types, the nesting comes from the files compared, and each level is
+#: a frame of recursion. Measured on one project SCD and one relay's CID, a
+#: whole document is 11 elements deep, a `DOI` holds 4 levels, a control block
+#: 3, and an `LNodeType` reaches 9 through its types. The cap also stays clear
+#: of the 63 a chain of types at :data:`_MAX_TYPE_DEPTH` reaches.
+_MAX_ELEMENT_DEPTH = 128
+
 # The elements a type declares its members with.
 _MEMBERS = frozenset({"DO", "SDO", "DA", "BDA"})
 
@@ -1135,7 +1157,8 @@ class _Structure:
     tree of 2**40 leaves to compare -- and the declarations come from the
     files compared. Each type is built once per document and the work is
     linear in their number; a type nested more than :data:`_MAX_TYPE_DEPTH`
-    types deep raises :class:`~py61850.errors.SclError`.
+    types deep, or elements nested past :data:`_MAX_ELEMENT_DEPTH` through
+    them, raise :class:`~py61850.errors.SclError`.
 
     **Left out**, because none of it changes what a type declares: ``id``,
     ``desc``, ``LNodeType@iedType``, `Text`, `Private`, comments, any
@@ -1162,6 +1185,7 @@ class _Structure:
         self._memo: dict = {}
         self._members: dict = {}
         self._depth = 0
+        self._nesting = 0
 
     def of(self, kind, id_) -> int:
         """The token of type ``id_`` of ``kind``."""
@@ -1216,8 +1240,10 @@ class _Structure:
         return self._forms.setdefault(form, len(self._forms))
 
     def _resolve(self, kind, id_):
-        """``(token, height)`` for one type, its height the number of types
-        from it down to the deepest it reaches, itself included."""
+        """``(token, height, below)`` for one type: its height is the number
+        of types from it down to the deepest it reaches, itself included, and
+        ``below`` how many elements deep its declaration nests, through the
+        types it references (``-1`` for none to follow)."""
         key = (kind, id_)
         found = self._memo.get(key)
         if found is not None:
@@ -1226,28 +1252,35 @@ class _Structure:
         if el is None:
             # A dangling reference compares equal only to the same dangling
             # reference: there is no structure to compare it by.
-            found = self._memo[key] = (self._intern(("missing", kind, id_)), 0)
+            found = self._memo[key] = (self._intern(("missing", kind, id_)), 0, -1)
             return found
         # `_depth` bounds the recursion before a height is known; the height
         # makes the answer the same whichever node reached the type first.
+        # `_nesting` and `below` do the same for element nesting.
         if self._depth >= _MAX_TYPE_DEPTH:
             raise _too_deep(kind, id_)
         # A placeholder first, so a type that reaches itself terminates.
-        self._memo[key] = (self._intern(("cycle", kind, id_)), 0)
+        self._memo[key] = (self._intern(("cycle", kind, id_)), 0, -1)
         self._depth += 1
-        token, height = self._node(el)
+        token, height, below = self._node(el)
         self._depth -= 1
         if height + 1 > _MAX_TYPE_DEPTH:
             raise _too_deep(kind, id_)
-        found = self._memo[key] = (token, height + 1)
+        found = self._memo[key] = (token, height + 1, below)
         return found
 
-    def _node(self, el) -> tuple[int, int]:
-        """``(token, height)`` for one element of a type declaration."""
+    def _node(self, el) -> tuple[int, int, int]:
+        """``(token, height, below)`` for one element of a type declaration,
+        ``below`` how many elements deep it nests: 0 for none, and a
+        referenced type's declaration one level below the element naming it.
+        """
+        if self._nesting > _MAX_ELEMENT_DEPTH:
+            raise _too_nested(strip_ns(el.tag))
+        self._nesting += 1
         tag = strip_ns(el.tag)
         defaults = _TYPE_DEFAULTS.get(tag, _EMPTY)
         attrs: list = []
-        height = 0
+        height = below = 0
         for name, value in sorted(el.attrib.items()):
             if (name.startswith("{") or name in _NOT_STRUCTURE
                     or defaults.get(name) == value):
@@ -1255,9 +1288,10 @@ class _Structure:
             if name == "type":
                 kind = _TYPE_REFERENCES.get((tag, el.get("bType")))
                 if kind is not None:
-                    token, below = self._resolve(kind, value)
+                    token, deeper, under = self._resolve(kind, value)
                     attrs.append((name, token))
-                    height = max(height, below)
+                    height = max(height, deeper)
+                    below = max(below, under + 1)
                     continue
             attrs.append((name, value))
         if tag in ("DA", "BDA"):
@@ -1270,16 +1304,40 @@ class _Structure:
             if (strip_ns(child.tag) in ("", "Private", "Text")
                     or _namespace(child.tag) != own_ns):
                 continue
-            token, below = self._node(child)
+            token, deeper, under = self._node(child)
             children.append(token)
-            height = max(height, below)
-        form = (tag, tuple(attrs), (el.text or "").strip(), tuple(children))
-        return self._intern(form), height
+            height = max(height, deeper)
+            below = max(below, under + 1)
+        self._nesting -= 1
+        if below > _MAX_ELEMENT_DEPTH:
+            raise _too_nested(tag)
+        form = (tag, tuple(attrs), _text(el).strip(), tuple(children))
+        return self._intern(form), height, below
 
 
 def _too_deep(kind, id_) -> SclError:
     return SclError(f"{kind} {id_!r} nests types more than {_MAX_TYPE_DEPTH} "
                     f"deep; a comparison refuses rather than follow it")
+
+
+def _too_nested(where) -> SclError:
+    return SclError(f"{where} nests elements more than {_MAX_ELEMENT_DEPTH} "
+                    f"deep; a comparison refuses rather than follow it")
+
+
+def _text(el) -> str:
+    """An element's own text: what precedes its first child, and what follows
+    each comment in it.
+
+    The parser keeps comments, so text a comment interrupts --
+    ``<Val><!-- note -->10</Val>`` -- is that comment's ``tail``, not the
+    element's ``text``. The comment's own text is not the element's, and
+    neither is a child element's, which is why this is not ``itertext()``.
+    """
+    if len(el) == 0:
+        return el.text or ""
+    return (el.text or "") + "".join(child.tail or "" for child in el
+                                     if child.tag is ET.Comment)
 
 
 def _namespace(tag) -> str:
@@ -1310,7 +1368,7 @@ def _vals(dai) -> dict:
         return out
     for val in children_local(dai, "Val"):
         group = val.get("sGroup")
-        out.setdefault(f"Val[sGroup={group}]" if group else "Val", val.text or "")
+        out.setdefault(f"Val[sGroup={group}]" if group else "Val", _text(val))
     return out
 
 
@@ -1421,7 +1479,8 @@ def _block_values(block) -> dict:
 _LIST_ELEMENTS = frozenset({"IEDName", "ClientLN"})
 
 
-def _flatten(el, skip=frozenset(), prefix="", table=_EMPTY, defaults=None) -> dict:
+def _flatten(el, skip=frozenset(), prefix="", table=_EMPTY, defaults=None,
+             level=0) -> dict:
     """``{field name: value}`` for an element and the standard elements in it.
 
     A child's attributes are named through it -- ``TrgOps.dchg``,
@@ -1433,10 +1492,15 @@ def _flatten(el, skip=frozenset(), prefix="", table=_EMPTY, defaults=None) -> di
 
     ``defaults``, when given, receives ``{field name: default}`` for every
     attribute ``table`` gives a default and an element present leaves out.
+
+    ``level`` is how deep ``el`` is below the block; past
+    :data:`_MAX_ELEMENT_DEPTH` this raises :class:`~py61850.errors.SclError`.
     """
     out: dict = {}
     if el is None:
         return out
+    if level > _MAX_ELEMENT_DEPTH:
+        raise _too_nested(strip_ns(el.tag))
     for name, value in el.attrib.items():
         if not name.startswith("{") and name not in skip:
             out[prefix + name] = value
@@ -1444,7 +1508,7 @@ def _flatten(el, skip=frozenset(), prefix="", table=_EMPTY, defaults=None) -> di
         for name, value in table.get(strip_ns(el.tag), _EMPTY).items():
             if name not in el.attrib and name not in skip:
                 defaults[prefix + name] = value
-    text = (el.text or "").strip()
+    text = _text(el).strip()
     if prefix and text:
         out[prefix[:-1]] = text
     lists: dict = {}
@@ -1457,7 +1521,7 @@ def _flatten(el, skip=frozenset(), prefix="", table=_EMPTY, defaults=None) -> di
             lists.setdefault(prefix + tag, []).append(_describe(child, table))
         else:
             out.update(_flatten(child, prefix=f"{prefix}{tag}.", table=table,
-                                defaults=defaults))
+                                defaults=defaults, level=level + 1))
     for name, entries in lists.items():
         out[name] = ", ".join(sorted(entries))
     return out
@@ -1467,7 +1531,7 @@ def _describe(el, table=_EMPTY) -> str:
     """One list entry as text: its own text, then its attributes by name,
     less those at their default in ``table``."""
     defaults = table.get(strip_ns(el.tag), _EMPTY)
-    parts = [(el.text or "").strip()]
+    parts = [_text(el).strip()]
     parts += [f"{name}={value}" for name, value in sorted(el.attrib.items())
               if not name.startswith("{") and defaults.get(name) != value]
     return " ".join(part for part in parts if part)
