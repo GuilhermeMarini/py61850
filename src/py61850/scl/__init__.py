@@ -95,6 +95,13 @@ contain and which the SCL schema does not declare. They travel in the same
 ``Private`` slot the vendor libraries use, and the line between them is who
 published the namespace rather than the mechanism -- the module docstring
 argues it.
+
+**Comparison** is :mod:`py61850.scl.compare`'s --
+:func:`~py61850.scl.compare_ied`. It compares one IED in two documents, such
+as a relay's running CID against the project SCD, and separates real
+differences from noise: a type exported under a new ``id``, ``@`` written for
+the IED's own name, an attribute the older side's edition does not define.
+Noise is counted, never reported as a change, and never hides one.
 """
 
 from ._xmlsafe import DtdNotAllowed, reject_dtd_in_bytes, reject_dtd_in_file
@@ -112,6 +119,22 @@ from .communication import (
     ConnectedAP,
     ControlBlockAddress,
     SubNetwork,
+)
+from .compare import (
+    COMPARE_CATEGORIES,
+    NOISE_KINDS,
+    DataSetDetail,
+    Difference,
+    ExtRefDetail,
+    ExtRefSource,
+    FieldChange,
+    IedComparison,
+    LnTypeDetail,
+    Noise,
+    NoiseExample,
+    ShortAddressDifference,
+    SideSummary,
+    compare_ied,
 )
 from .control_block import (
     CONF_REV_STEP,
@@ -308,4 +331,8 @@ __all__ = [
     "next_mac_address", "next_app_id", "next_ln_inst", "unique_element_name",
     "MAC_ADDRESS_PREFIXES", "APP_ID_RANGES", "LN_INST_ELEMENTS",
     "SERVICE_TYPES", "ALLOCATED_NAME_PREFIX", "ALLOCATED_NAME_SUFFIX_START",
+    "compare_ied", "IedComparison", "SideSummary", "Difference", "FieldChange",
+    "ExtRefSource", "ExtRefDetail", "DataSetDetail", "LnTypeDetail",
+    "ShortAddressDifference", "Noise", "NoiseExample", "COMPARE_CATEGORIES",
+    "NOISE_KINDS",
 ]

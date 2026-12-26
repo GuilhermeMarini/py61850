@@ -80,6 +80,10 @@ class TestSurface(unittest.TestCase):
             "unique_element_name", "MAC_ADDRESS_PREFIXES", "APP_ID_RANGES",
             "LN_INST_ELEMENTS", "SERVICE_TYPES",
             "ALLOCATED_NAME_PREFIX", "ALLOCATED_NAME_SUFFIX_START",
+            "compare_ied", "IedComparison", "SideSummary", "Difference",
+            "FieldChange", "ExtRefSource", "ExtRefDetail", "DataSetDetail",
+            "LnTypeDetail", "ShortAddressDifference", "Noise", "NoiseExample",
+            "COMPARE_CATEGORIES", "NOISE_KINDS",
         ]))
 
     def test_the_dtd_refusal_is_public(self):

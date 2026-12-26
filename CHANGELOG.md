@@ -11,6 +11,230 @@ that was written at the time.
 
 ---
 
+## 0.7.0 — unreleased
+
+**`py61850.scl` can compare one IED in two SCL documents.** `compare_ied` was
+built to compare a relay's running CID with that IED in the project SCD, and it
+is vendor-neutral: nothing in it knows whose relay it is.
+
+```python
+from py61850.scl import SclDocument, compare_ied
+
+scd = SclDocument.parse("station.scd")          # the reference
+cid = SclDocument.parse("running.cid")          # what the device serves
+result = compare_ied(scd, cid, ied_a="QPC1_TR1_UPC1")
+
+for row in result.category("subscriptions"):
+    print(row.kind, row.ref, row.verdict, row.fields, row.detail)
+print(result.noise, result.short_addresses)
+```
+
+The point is that most of what a plain diff of those two files reports is not a
+change. On one measured pair, 86 of 103 value differences were one reference
+spelled two ways, and 11 of 13 type differences were one type under two `id`s.
+So the result has three parts: **differences**, which are real; **noise**, which
+is counted with examples and never shown as a change; and **short addresses**,
+which are reported without interpretation.
+
+### Differences
+
+Every row is in one of five categories, in this order:
+
+- **communication**: the IED's `ConnectedAP` (subnetwork and `Address`), and
+  each `GSE`/`SMV`;
+- **control**: `GSEControl`, `SampledValueControl`, `ReportControl`,
+  `LogControl` and `SettingControl`, flattened to fields such as
+  `TrgOps.dchg`, plus each `DataSet` with the members found on one side only;
+- **subscriptions**: every `ExtRef`, and everything in the `LGOS`/`LSVS`
+  supervision nodes;
+- **model**: `LN`/`LN0`/`DOI` on one side only or with a changed `desc`, and
+  `LNodeType`s whose structure differs;
+- **values**: `DAI` values outside supervision, and `DAI`/`SDI` on one side
+  only.
+
+A row carries `category`, `kind`, `ref`, `verdict` (`different`, `only_a`,
+`only_b`) and `fields` as `(name, a, b)`. Three kinds also carry a `detail`:
+`ExtRefDetail`, `DataSetDetail` or `LnTypeDetail`. Rows are sorted by category,
+then by `ref`.
+
+**`ref` never contains the IED name.** It reads `CFG/LLN0.GoCB1` or
+`CON/CSWI1.Pos.Oper.ctlVal`, and for an `ExtRef` it is the `intAddr`. That keeps
+the two sides aligned when their IED names differ, which is the case when a
+relay runs another IED's CID and is compared with the IED the project assigns
+to it.
+
+**Inputs are paired by `intAddr`.** An engineering tool writes every input a
+device offers, including unmapped ones, so "mapped only on the relay" shows up
+as a source on one side against a placeholder on the other. It does not show up
+as an input present on one side only. Each mapped side gets an `ExtRefSource`
+(`ied`, `ref`, `cb`, `service`, `desc`), and `changed` lists the parts that
+differ. `service` is looked up in a *publishers* document for both sides,
+because a CID never contains its publishers. That document defaults to the
+reference. When the lookup fails, the input's own `serviceType` is used, then
+its `pServT`. `desc` is the input's own unless it is empty, and otherwise the
+publisher's description of the source data. An input bound to its own IED is
+resolved in its own side's document, where the name cannot belong to another
+IED.
+
+**An input belongs to a logical node.** The node is the `LN` field of its row,
+reported when the input moved. Where an `intAddr` repeats, on either side,
+inputs are paired by address and node, with a `ref` such as `VB001 in
+CFG/GGIO1`. Only inputs that still collide, inside one node, are paired in
+document order.
+
+**Datasets are compared in order.** A GOOSE frame carries its dataset in member
+order and the subscriber decodes by position, so the same members in a
+different order count as a difference (`reordered`).
+
+### Noise
+
+- **`at_shorthand`**: Edition 2.1 lets `@` stand for the IED's own name in a
+  value. One side writes `@CFG` and the other the name followed by `CFG`. This
+  also applies to a reference to a logical device alone, which is what
+  `GrRef.setSrcRef` holds. If `@` expands to a different value, that is a
+  difference.
+- **`type_renamed`**: the same `LNodeType` under a different `id`. Types are
+  compared by structure all the way down, so the rule covers ids renamed in
+  either direction and ids swapped between two types. A renamed type whose
+  structure differs is a `model` row, and so is one `id` that means two
+  different types.
+  `same_data_type` is unchanged; it compares `id` deliberately and is still the
+  right test for an import.
+- **`edition`**: an attribute missing from a file whose edition does not define
+  it, so that file could not have written it. That includes the input's
+  service when only `pServT` gives it. The rule applies between two elements
+  both sides have. An input or block on one side only is reported whole.
+
+**The edition rule is measured, not generated.** Neither generated table can say
+which attributes exist in which edition. `_content_models` holds element names
+from 2007B4 only, and `_nsd_types` holds data-object classes. The rule is
+therefore a short hand-written table backed by two pieces of evidence. First,
+an exporter that writes a CID in 2007B with no release drops `pServT` on every
+input (19 on one relay). Second, IEC's 2007B and 2007B4 schema packages, which
+this repository does not ship, were checked by hand, element by element. That
+includes the elements declared inside another type, such as `SmvOpts`. Two
+elements the comparison reads gain attributes: `tExtRef` gains exactly
+`pServT`, `pLN`, `pDO` and `pDA`, and `SmvOpts` gains `synchSourceId`. Nothing
+else changes. 2007B4 is the newest edition in the table. A 2007C5 file, which
+adds `uuid` attributes throughout, still shows those as changes against an
+older one. Only an absence on the older side is excused. A value that differs
+while both sides carry it is always reported.
+
+### What the schema makes equal
+
+Some differences are not changes because the schema defines both spellings as
+the same value. These are neither rows nor noise, and a row's `fields` still
+show what each file wrote:
+
+- **An attribute left out, against the same attribute written at its default.**
+  The defaults are taken from the XSD: each side's own edition's for the
+  elements compared field by field, and the same table in every edition for
+  type declarations. Edition 2 (2007B and 2007B4, which agree) covers:
+  - `desc=""` on `LN`, `LN0`, `DOI`, `SDI`, `DAI`, `DataSet`, `ExtRef`, the
+    four control blocks, `SettingControl`, `RptEnabled` and `ClientLN`;
+  - `GSEControl` `type`, `fixedOffs`, `securityEnable`;
+  - `SampledValueControl` `multicast`, `smpMod`, `securityEnable`;
+  - `ReportControl` `intgPd`, `buffered`, `bufTime`, `indexed`;
+  - `LogControl` `intgPd`, `prefix`, `lnClass`, `logEna`, `reasonCode`,
+    `bufTime`;
+  - `SettingControl` `actSG`, and `RptEnabled` `max`;
+  - every `TrgOps`, `OptFields` and `SmvOpts` attribute;
+  - `ClientLN` `prefix`.
+
+  Edition 1 (1.7) declares a subset. Two of its defaults differ:
+  `DAI@valKind` defaults to `Set`, and `SmvOpts@sampleSynchronized` to `false`
+  (fixed `true` in Edition 2). For types: `DO@transient`, `SDO@count`,
+  `DA`/`BDA` `valKind`, `count` and `valImport`, `DA` `dchg`/`qchg`/`dupd`, and
+  `ProtNs@type`. Edition 2 gives a `DAI`'s `valKind` and `valImport` no default
+  while giving its `DA`'s one, so a `DAI` that leaves them out is read as what
+  its type declares.
+- **An empty `prefix`, `lnInst`, `srcPrefix` or `srcLNInst` on an `ExtRef`**,
+  against none. `extref`'s own matching already reads them that way. This
+  holds across editions too: 1.7 gives `ExtRef@prefix` the default `""` and
+  Edition 2 gives it none, and neither default is consulted for these four.
+- **A hexadecimal `MAC-ADDRESS`, `APPID` or `VLAN-ID` in a different letter
+  case.**
+
+### Under two IED names
+
+When the two IED names differ, every spelling of an IED's own name is read
+against that side's name, and `@` is read the same way. That covers `DAI`
+values, an `ExtRef`'s `iedName` (and the key of an input with no `intAddr`),
+and a control block's `appID`, `smvID` and `rptID`. Two IEDs that each name
+themselves therefore line up. The same text naming one side's own IED and the
+other side's foreign one is reported as a change. An identifier is matched on
+the leading name alone, because on one project SCD all 51 `appID`s and
+`smvID`s are the IED name followed by `_` and a suffix, never by a logical
+device.
+
+### Short addresses
+
+A changed `sAddr` goes into `short_addresses` and nowhere else, as
+`(ref, a, b)`. Its grammar belongs to the vendor that wrote the file, so
+deciding whether `db:GBFO1` → `db:GBFO2` is a renumbering or a remapped input is
+left to a vendor library. The caller passes `short_address(element)` to define
+what a short address is. The default reads `sAddr`. A vendor that writes the
+address in its own attribute in some files supplies a reader for that. The same
+reader is applied to template `DA`/`BDA`, so moving the address to another
+attribute does not make every type look changed.
+
+### Not compared
+
+`Private` elements and foreign-namespace content (vendor material, apart from
+what the short-address reader reads), `Text`, comments, `Services`, and the
+`IED` element's own attributes. The parser keeps comments, so text a comment
+interrupts is that comment's tail: `<Val><!-- note -->10</Val>` is read as
+`10` wherever the comparison reads an element's own text -- a `Val`, a type
+declaration, a control block's children. The last of these are summarised per side in
+`SideSummary`, along with the `Header`, the edition from the `SCL` root, and
+the last `History` item's `when`/`who`. A `Header` version is shown but is not
+treated as a change: on 32 relays of one station every version differed from
+the project's, including relays with no real differences.
+
+### Measured
+
+These were run locally on one real pair, a 30 MB SCD and one relay's 0.8 MB CID
+(both 2007B4), which are not part of the repository.
+
+- With parsing excluded, the comparison takes about 50 ms. Parsing the SCD
+  takes 0.7 s.
+- The result is 23 rows and 3 `at_shorthand` noise, with no short-address
+  differences.
+- The deepest type nesting is 5, from an `LNodeType` to an `EnumType`. This
+  holds for all 400 of the SCD's `LNodeType`s and for the CID's.
+- Each of the SCD's 32 IEDs compared with itself gives zero rows, zero noise
+  and zero short addresses. That includes a gateway whose logical nodes sit
+  directly under an access point and whose inputs have no `intAddr`.
+
+### Crafted input
+
+The type declarations come from the files being compared. Each distinct
+structure is interned once, as a token shared by both documents. Comparing two
+types is then a single integer comparison, and the work is linear in the number
+of types. Take a type that holds two members of the next type, 16 levels deep.
+Comparing it makes 33 short-address comparisons, against 196,606 when the two
+expanded trees are compared. A type nested more than **32** types deep raises
+`SclError` instead of exhausting the stack.
+
+Element nesting comes from the files too. Past **128** elements -- `SDI`s
+below a `DOI`, a control block's children, or a type's elements below its
+`LNodeType` counted through every type they reference -- a comparison raises
+`SclError` as well. Measured on the same pair, a whole document is 11 elements
+deep, a `DOI` holds 4 levels, a control block 3, and an `LNodeType` reaches 9
+through its types; a chain of types at the 32 cap reaches 63. Parsing itself is
+not bounded by this.
+
+### Surface
+
+`py61850.scl.__all__` goes from **132 to 146** names. Nothing was removed and no
+existing name changed meaning. The new names are `compare_ied`,
+`IedComparison`, `SideSummary`, `Difference`, `FieldChange`, `ExtRefSource`,
+`ExtRefDetail`, `DataSetDetail`, `LnTypeDetail`, `ShortAddressDifference`,
+`Noise`, `NoiseExample`, `COMPARE_CATEGORIES` and `NOISE_KINDS`. They are all
+frozen dataclasses or constants.
+
+---
+
 ## 0.6.0 — 2026-09-29
 
 **File downloads can retry and resume.** It is opt-in in the library and on by

@@ -246,12 +246,36 @@ Three things hold the layer together:
   tree is touched, so there is no half-applied state — the same rule the round
   trip depends on.
 
-`py61850.scl.__all__` is 132 names across the areas it can edit: control blocks
-and datasets, GSE/SMV addresses, report and sampled-value control, IEDs and the
-rename fan-out, subscription supervision, `DataTypeTemplates` import and merge,
-the `Substation` section, and the allocators for MAC addresses, APPIDs and
-instance numbers. `CHANGELOG.md` lists them by area, says where this diverges
+132 of the names in `py61850.scl.__all__` cover the areas it can edit: control
+blocks and datasets, GSE/SMV addresses, report and sampled-value control, IEDs
+and the rename fan-out, subscription supervision, `DataTypeTemplates` import and
+merge, the `Substation` section, and the allocators for MAC addresses, APPIDs
+and instance numbers. `CHANGELOG.md` lists them by area, says where this diverges
 from OpenSCD and — more usefully — what it does **not** implement.
+
+### Comparing one IED in two files
+
+Since 0.7.0, `compare_ied` compares one IED in two documents. It was built for a
+relay's running CID against that IED in the project SCD:
+
+```python
+from py61850.scl import SclDocument, compare_ied
+
+result = compare_ied(SclDocument.parse("station.scd"),
+                     SclDocument.parse("running.cid"), ied_a="QPC1_TR1_UPC1")
+for row in result.differences:          # by category, then by reference
+    print(row.category, row.kind, row.ref, row.verdict, row.fields)
+```
+
+The result separates real differences from noise. Noise is something a plain
+diff reports that is not a change: Edition 2.1's `@` shorthand, a type exported
+under a new `id`, or an attribute the older file's edition does not define. It
+is counted with examples and never reported as a change. What the schema itself
+makes one value is neither: an attribute left at its default, an empty `prefix`
+on an input, or a MAC address in lower case. Short addresses
+(`sAddr`) are returned uninterpreted, and the caller supplies the reader, which
+is how a vendor library adds its own grammar. `CHANGELOG.md` describes all of
+it.
 
 `py61850.scl` is imported explicitly and is never pulled in by `import
 py61850`, so the MMS client keeps installing and running unprivileged.
@@ -284,7 +308,7 @@ use one client per thread.
 | `Iec61850Error` | base of `TransportError`, `MmsError`, and the reserved `LinkError` / `GooseError` / `SvError` / `SclError` |
 | `decode_read_response`, `decode_data_definition`, `decode_service_error` | TLV decoders |
 
-`py61850.scl` has a public surface of its own — 132 names, imported from
+`py61850.scl` has a public surface of its own — 146 names, imported from
 `py61850.scl` rather than from `py61850` — and the two do not overlap.
 
 Everything else — `core.ber`, `mms.pdu`, `osi.*`, `CotpTransport` — is internal
